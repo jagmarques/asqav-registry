@@ -9,6 +9,7 @@ proof the gate is what fires.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -24,9 +25,9 @@ def _scratch_tree(tmp_path: Path) -> Path:
     return root
 
 
-def _run_validator(root: Path) -> subprocess.CompletedProcess[str]:
+def _run_validator(root: Path, env=None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "validate.py"], cwd=root, capture_output=True, text=True
+        [sys.executable, "validate.py"], cwd=root, capture_output=True, text=True, env=env
     )
 
 
@@ -35,6 +36,18 @@ def _rewrite(root: Path, name: str, mutate) -> None:
     doc = json.loads(path.read_text())
     mutate(doc)
     path.write_text(json.dumps(doc, indent=2) + "\n")
+
+
+def test_missing_jsonschema_fails_loud(tmp_path: Path) -> None:
+    root = _scratch_tree(tmp_path)
+    blocker = tmp_path / "blocker"
+    blocker.mkdir()
+    (blocker / "jsonschema.py").write_text('raise ImportError("blocked for test")\n')
+    env = {**os.environ, "PYTHONPATH": str(blocker)}
+    proc = _run_validator(root, env=env)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "jsonschema is required" in proc.stderr
+    assert "NOTE:" not in proc.stderr
 
 
 def test_clean_tree_passes(tmp_path: Path) -> None:

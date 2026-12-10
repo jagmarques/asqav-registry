@@ -25,7 +25,10 @@ def check_schema(doc: dict, schema_name: str, errors: list[str]) -> None:
     try:
         import jsonschema
     except ImportError:
-        errors.append(f"NOTE: jsonschema not installed, skipped schema check for {schema_name}")
+        errors.append(
+            "jsonschema is required; install it with python3 -m pip install jsonschema "
+            f"(skipped schema check for {schema_name})"
+        )
         return
     schema = _load(schema_name)
     validator = jsonschema.Draft202012Validator(schema)
@@ -145,11 +148,10 @@ def main() -> int:
             f"{fields['version']} and type-namespaces is {namespaces['version']}"
         )
 
-    hard = [e for e in errors if not e.startswith("NOTE:")]
     for e in errors:
-        print(("  " if e.startswith("NOTE:") else "FAIL ") + e, file=sys.stderr)
-    if hard:
-        print(f"\n{len(hard)} problem(s)", file=sys.stderr)
+        print("FAIL " + e, file=sys.stderr)
+    if errors:
+        print(f"\n{len(errors)} problem(s)", file=sys.stderr)
         return 1
     print(
         f"OK: {len(fields['entries'])} extension fields, "
