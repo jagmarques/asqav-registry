@@ -147,11 +147,10 @@ def main() -> int:
             f"{fields['version']} and type-namespaces is {namespaces['version']}"
         )
 
-    hard = [e for e in errors if not e.startswith("NOTE:")]
     for e in errors:
-        print(("  " if e.startswith("NOTE:") else "FAIL ") + e, file=sys.stderr)
-    if hard:
-        print(f"\n{len(hard)} problem(s)", file=sys.stderr)
+        print("FAIL " + e, file=sys.stderr)
+    if errors:
+        print(f"\n{len(errors)} problem(s)", file=sys.stderr)
         return 1
     print(
         f"OK: {len(fields['entries'])} extension fields, "
