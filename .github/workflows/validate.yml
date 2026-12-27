@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      # jsonschema is required, not optional: validate.py degrades to a NOTE when it is
+      # jsonschema is required, not optional: validate.py exits 1 when it is
       # absent, and a registration PR must not pass on a skipped schema check.
       - run: pip install jsonschema==4.26.0 pytest==8.4.2
       - run: npm ci --prefix tests/typescript-consumer
@@ -31,7 +31,7 @@ jobs:
         run: shasum -a 256 -c registry/MANIFEST.sha256
       - name: Fail if the schema check was skipped
         run: |
-          if python3 validate.py 2>&1 | grep -q "jsonschema not installed"; then
+          if python3 validate.py 2>&1 | grep -q "jsonschema is required"; then
             echo "schema validation was skipped; refusing to pass"
             exit 1
           fi
