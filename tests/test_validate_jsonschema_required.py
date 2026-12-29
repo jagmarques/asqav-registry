@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestValidateJsonschemaRequired(unittest.TestCase):
-    def test_missing_jsonschema_fails(self):
+    def test_NEGCTL_missing_jsonschema_fails_once(self):
         with tempfile.TemporaryDirectory() as td:
             Path(td, "jsonschema.py").write_text("raise ImportError('blocked')\n")
             env = dict(os.environ)
