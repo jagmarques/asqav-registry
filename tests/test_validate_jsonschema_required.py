@@ -23,7 +23,8 @@ class TestValidateJsonschemaRequired(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(proc.returncode, 1, proc.stderr)
-            self.assertIn("jsonschema not installed", proc.stderr)
+            self.assertEqual(proc.stderr.count("jsonschema is required"), 1)
+            self.assertIn("python3 -m pip install jsonschema", proc.stderr)
             self.assertNotIn("NOTE:", proc.stderr)
 
 

@@ -25,9 +25,9 @@ def check_schema(doc: dict, schema_name: str, errors: list[str]) -> None:
     try:
         import jsonschema
     except ImportError:
-        msg = f"jsonschema not installed, cannot validate {schema_name}: install jsonschema"
-        if not any(e.startswith("jsonschema not installed") for e in errors):
-            errors.append(msg)
+        message = "jsonschema is required; install it with python3 -m pip install jsonschema"
+        if message not in errors:
+            errors.append(message)
         return
     schema = _load(schema_name)
     validator = jsonschema.Draft202012Validator(schema)
