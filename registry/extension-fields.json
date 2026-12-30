@@ -418,32 +418,32 @@
     {
       "field_name": "reviewer",
       "scope": "signed-payload",
-      "description": "Object naming the natural person who ruled: principal (opaque identifier, never a name, email address or other direct identifier in clear), role (free text), authority (required non-empty grant string naming what empowers this reviewer for this ruling; empty or absent means the reviewer is untrusted and the receipt is refused at signing time) and optional attestation {method, evidence}; absent attestation, or method manual_assertion, leaves the human-review claim unverified, and a verifier never reports the review as verified solely because the signature passes; required on the protectmcp:lifecycle:oversight_ruling receipt type; defined in [oversight-ruling]",
+      "description": "Object naming the natural person who ruled, by principal (opaque identifier, never a name, email address or other direct identifier in clear) and role (free text), with an optional attestation {method, evidence}; absent attestation, or method manual_assertion, leaves the human-review claim unverified, and a verifier never reports the review as verified solely because the signature passes; required on the protectmcp:lifecycle:oversight_ruling receipt type; defined in [oversight-ruling]. A required non-empty authority grant inside reviewer is part of the next draft edition, number open",
       "reference": "draft-marques-asqav-compliance-receipts",
-      "vocabulary": "attestation.method is one of {sso, hardware_key, signed_statement, manual_assertion}; principal, role and authority are free-form strings",
+      "vocabulary": "attestation.method is one of {sso, hardware_key, signed_statement, manual_assertion}; principal and role are free-form strings",
       "change_controller": "Asqav"
     },
     {
       "field_name": "agreement_version",
       "scope": "signed-payload",
-      "description": "Opaque string identifying the exact agreement version the ruling is issued under; the ruling is bound to that version and to no other, and acceptance under one version is never acceptance under another; required on the protectmcp:lifecycle:oversight_ruling receipt type; defined in [oversight-ruling]",
-      "reference": "draft-marques-asqav-compliance-receipts",
+      "description": "Opaque string identifying the exact agreement version the ruling is issued under; the ruling is bound to that version and to no other, and acceptance under one version is never acceptance under another; required on the protectmcp:lifecycle:oversight_ruling receipt type; defined in [oversight-ruling] of the next draft edition, number open",
+      "reference": "draft-marques-asqav-compliance-receipts, next draft edition (number open)",
       "vocabulary": "Opaque string",
       "change_controller": "Asqav"
     },
     {
       "field_name": "evidence_manifest",
       "scope": "signed-payload",
-      "description": "Non-empty JSON array of content digests naming the primary evidence the reviewer considered; an empty manifest, or a digest that does not resolve, is a non-conformance of the ruling receipt and not of any judged receipt; required on the protectmcp:lifecycle:oversight_ruling receipt type; defined in [oversight-ruling]",
-      "reference": "draft-marques-asqav-compliance-receipts",
+      "description": "Non-empty JSON array of content digests naming the primary evidence the reviewer considered; an empty manifest, or a digest that does not resolve, is a non-conformance of the ruling receipt and not of any judged receipt; required on the protectmcp:lifecycle:oversight_ruling receipt type; defined in [oversight-ruling] of the next draft edition, number open",
+      "reference": "draft-marques-asqav-compliance-receipts, next draft edition (number open)",
       "vocabulary": "Array of sha256:<64 lowercase hex> digests",
       "change_controller": "Asqav"
     },
     {
       "field_name": "challenge_deadline",
       "scope": "signed-payload",
-      "description": "Optional timestamp bounding challenges to an oversight ruling; an appealing ruling repeats the challenged ruling's deadline alongside supersedes, an appeal without it is non-conformant, and a superseding ruling whose issued_at is past the carried deadline is reported oversight_late_appeal with the earlier ruling standing; defined in [oversight-ruling]",
-      "reference": "draft-marques-asqav-compliance-receipts",
+      "description": "Optional timestamp bounding challenges to an oversight ruling; an appealing ruling repeats the challenged ruling's deadline alongside supersedes, an appeal without it is non-conformant, and a superseding ruling whose issued_at is past the carried deadline is reported oversight_late_appeal with the earlier ruling standing; defined in [oversight-ruling] of the next draft edition, number open",
+      "reference": "draft-marques-asqav-compliance-receipts, next draft edition (number open)",
       "vocabulary": "RFC 3339 timestamp",
       "change_controller": "Asqav"
     }

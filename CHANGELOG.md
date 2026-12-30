@@ -5,10 +5,12 @@ Both registries version together.
 ## [1.4.0] - 2026-12-30
 
 - **55 extension fields** (was 49): registers the oversight ruling receipt
-  members the reference implementation emits, `judged_action_refs`, `ruling`,
-  `reviewer`, `agreement_version`, `evidence_manifest` and
-  `challenge_deadline`, all signed-payload, as defined in Section 5.13 of the
-  -09 draft.
+  members the reference implementation emits, all signed-payload.
+  `judged_action_refs`, `ruling` and `reviewer` are defined in Section 5.13 of
+  the -09 draft. `agreement_version`, `evidence_manifest` and
+  `challenge_deadline` come from the next draft edition, number open.
+- That next edition also holds the required `reviewer.authority` grant,
+  `adjudicator` and `supersedes` on an appeal; none of them is in -09.
 - **10 type namespaces** (was 9): registers
   `protectmcp:lifecycle:oversight_ruling`, defined in Sections 5.13 and 13.3 of
   the -09 draft, and adds it to the wire vocabulary receipt types.
