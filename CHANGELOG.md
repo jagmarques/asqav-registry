@@ -8,8 +8,10 @@ Both registries version together.
   members the reference implementation emits, `judged_action_refs`, `ruling`,
   `reviewer`, `agreement_version`, `evidence_manifest` and
   `challenge_deadline`, all signed-payload, as defined in Section 5.13 of the
-  -09 draft. The `protectmcp:lifecycle:oversight_ruling` sub-namespace is not
-  part of this release.
+  -09 draft.
+- **10 type namespaces** (was 9): registers
+  `protectmcp:lifecycle:oversight_ruling`, defined in Sections 5.13 and 13.3 of
+  the -09 draft, and adds it to the wire vocabulary receipt types.
 
 ## [1.3.0] - 2026-10-24
 

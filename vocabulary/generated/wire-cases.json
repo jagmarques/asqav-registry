@@ -7,6 +7,7 @@
       "protectmcp:lifecycle",
       "protectmcp:lifecycle:configuration_change",
       "protectmcp:lifecycle:risk_acceptance",
+      "protectmcp:lifecycle:oversight_ruling",
       "protectmcp:lifecycle:code_authorship",
       "protectmcp:acknowledgment",
       "protectmcp:observation",
@@ -74,6 +75,7 @@
       "protectmcp:lifecycle",
       "protectmcp:lifecycle:configuration_change",
       "protectmcp:lifecycle:risk_acceptance",
+      "protectmcp:lifecycle:oversight_ruling",
       "protectmcp:lifecycle:code_authorship",
       "protectmcp:acknowledgment",
       "protectmcp:observation",
@@ -85,6 +87,7 @@
       "protectmcp:lifecycle",
       "protectmcp:lifecycle:configuration_change",
       "protectmcp:lifecycle:risk_acceptance",
+      "protectmcp:lifecycle:oversight_ruling",
       "protectmcp:lifecycle:code_authorship",
       "protectmcp:acknowledgment",
       "protectmcp:observation",
@@ -390,6 +393,11 @@
     },
     {
       "value": "protectmcp:lifecycle:risk_acceptance",
+      "receipt_profile": true,
+      "receipt_request": true
+    },
+    {
+      "value": "protectmcp:lifecycle:oversight_ruling",
       "receipt_profile": true,
       "receipt_request": true
     },
