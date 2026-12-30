@@ -1,7 +1,7 @@
 {
   "$schema": "./extension-fields.schema.json",
-  "version": "1.3.0",
-  "updated": "2026-10-24",
+  "version": "1.4.0",
+  "updated": "2026-12-30",
   "registration_process": "https://github.com/jagmarques/asqav-registry/blob/main/REGISTRATION.md",
   "note": "Administered by Asqav, not IANA. RFC 8726 bars an Independent Submission from creating an IANA registry, so the defining document keeps these as normative tables and points here for administration. Transfer to IANA under Specification Required is expected if the document is progressed on the IETF Stream.",
   "registry": "Compliance Receipt Extension Fields",
@@ -398,6 +398,54 @@
       "reference": "https://github.com/SolomonisBlack/golden-vector-provenance/blob/bea47be8394f522973e75c4bd34909cae2f9e2f4/docs/CARRIAGE-PROFILES.md#c3-compliance-receipt-extension-field-response_provenance (defining spec: https://github.com/SolomonisBlack/golden-vector-provenance/blob/bea47be8394f522973e75c4bd34909cae2f9e2f4/spec/gvp-0.2.md, sections 2.1.1, 2.1.3 and 3)",
       "vocabulary": "responseHash MUST match ^sha256:[0-9a-f]{64}$. fixedPointVersion MUST be one of {GVP-FixedPoint/1, GVP-FixedPoint/2} (spec sections 2.1.1 and 2.1.3; the fixedPointVersion enum in schema/receipt.schema.json at the pinned commit). The set only grows: a frozen identifier is never edited and a new one is added to the carriage profile with its own conformance vectors. A verifier that meets an identifier outside the set it implements MUST report \"unsupported fixed-point rule set\", never a hash mismatch or forgery.",
       "change_controller": "Golden-Vector Provenance maintainer (SolomonisBlack); contact via issues on github.com/SolomonisBlack/golden-vector-provenance"
+    },
+    {
+      "field_name": "judged_action_refs",
+      "scope": "signed-payload",
+      "description": "Non-empty JSON array of action_ref values naming the receipts an oversight ruling judges; required on the protectmcp:lifecycle:oversight_ruling receipt type and enforced at signing time; an entry that does not resolve against the Audit Pack or the presented chain segment is a non-conformance of the ruling receipt and not of any judged receipt; defined in [oversight-ruling]",
+      "reference": "draft-marques-asqav-compliance-receipts",
+      "vocabulary": "Values are action_ref digests per [action-ref]",
+      "change_controller": "Asqav"
+    },
+    {
+      "field_name": "ruling",
+      "scope": "signed-payload",
+      "description": "The human ruling recorded by an oversight ruling receipt: confirm upholds the recorded outcome, override replaces it, escalate refers the matter onward without deciding it, flag marks it for attention while the outcome stands; required on the protectmcp:lifecycle:oversight_ruling receipt type and enforced at signing time; the ruling is a later, separately signed statement that never rewrites or re-signs a judged receipt; defined in [oversight-ruling]",
+      "reference": "draft-marques-asqav-compliance-receipts",
+      "vocabulary": "One of {confirm, override, escalate, flag}",
+      "change_controller": "Asqav"
+    },
+    {
+      "field_name": "reviewer",
+      "scope": "signed-payload",
+      "description": "Object naming the natural person who ruled: principal (opaque identifier, never a name, email address or other direct identifier in clear), role (free text), authority (required non-empty grant string naming what empowers this reviewer for this ruling; empty or absent means the reviewer is untrusted and the receipt is refused at signing time) and optional attestation {method, evidence}; absent attestation, or method manual_assertion, leaves the human-review claim unverified, and a verifier never reports the review as verified solely because the signature passes; required on the protectmcp:lifecycle:oversight_ruling receipt type; defined in [oversight-ruling]",
+      "reference": "draft-marques-asqav-compliance-receipts",
+      "vocabulary": "attestation.method is one of {sso, hardware_key, signed_statement, manual_assertion}; principal, role and authority are free-form strings",
+      "change_controller": "Asqav"
+    },
+    {
+      "field_name": "agreement_version",
+      "scope": "signed-payload",
+      "description": "Opaque string identifying the exact agreement version the ruling is issued under; the ruling is bound to that version and to no other, and acceptance under one version is never acceptance under another; required on the protectmcp:lifecycle:oversight_ruling receipt type; defined in [oversight-ruling]",
+      "reference": "draft-marques-asqav-compliance-receipts",
+      "vocabulary": "Opaque string",
+      "change_controller": "Asqav"
+    },
+    {
+      "field_name": "evidence_manifest",
+      "scope": "signed-payload",
+      "description": "Non-empty JSON array of content digests naming the primary evidence the reviewer considered; an empty manifest, or a digest that does not resolve, is a non-conformance of the ruling receipt and not of any judged receipt; required on the protectmcp:lifecycle:oversight_ruling receipt type; defined in [oversight-ruling]",
+      "reference": "draft-marques-asqav-compliance-receipts",
+      "vocabulary": "Array of sha256:<64 lowercase hex> digests",
+      "change_controller": "Asqav"
+    },
+    {
+      "field_name": "challenge_deadline",
+      "scope": "signed-payload",
+      "description": "Optional timestamp bounding challenges to an oversight ruling; an appealing ruling repeats the challenged ruling's deadline alongside supersedes, an appeal without it is non-conformant, and a superseding ruling whose issued_at is past the carried deadline is reported oversight_late_appeal with the earlier ruling standing; defined in [oversight-ruling]",
+      "reference": "draft-marques-asqav-compliance-receipts",
+      "vocabulary": "RFC 3339 timestamp",
+      "change_controller": "Asqav"
     }
   ]
 }

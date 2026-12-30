@@ -2,6 +2,15 @@
 
 Both registries version together.
 
+## [1.4.0] - 2026-12-30
+
+- **55 extension fields** (was 49): registers the oversight ruling receipt
+  members the reference implementation emits, `judged_action_refs`, `ruling`,
+  `reviewer`, `agreement_version`, `evidence_manifest` and
+  `challenge_deadline`, all signed-payload, as defined in Section 5.13 of the
+  -09 draft. The `protectmcp:lifecycle:oversight_ruling` sub-namespace is not
+  part of this release.
+
 ## [1.3.0] - 2026-10-24
 
 - **49 extension fields** (was 48): registers `response_provenance`, the
