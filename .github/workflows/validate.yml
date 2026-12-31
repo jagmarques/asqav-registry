@@ -22,7 +22,7 @@ jobs:
           node-version: "22"
       # jsonschema is required, not optional: validate.py exits 1 when it is
       # absent, and a registration PR must not pass on a skipped schema check.
-      - run: pip install jsonschema==4.26.0 pytest==8.4.2
+      - run: pip install jsonschema==4.26.0 pytest==8.4.2 PyYAML==6.0.2
       - run: npm ci --prefix tests/typescript-consumer
       - run: python3 validate.py
       - name: Test registry backward-compatibility gate
@@ -37,6 +37,8 @@ jobs:
           fi
       - name: Validate wire vocabulary reference
         run: python3 vocabulary/validate.py
+      - name: Check workflow action pins and permissions
+        run: python3 tools/check_workflow_pins.py
       - name: Test wire vocabulary validation
         run: python3 -m unittest discover -s tests -p 'test_wire*.py'
       - name: Check generated wire vocabulary
