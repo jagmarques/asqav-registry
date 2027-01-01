@@ -286,7 +286,9 @@ def test_changelog_text_that_is_no_heading_does_not_count(tree: Path, text: str)
     version = next_version(tree)
     set_version(tree, version)
     append_changelog(tree, text.format(version=version))
-    _refused(tree, f"CHANGELOG has no ## [{version}] heading")
+    proc = run_validator(tree)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"CHANGELOG has no ## [{version}] heading" in proc.stderr
 
 
 @pytest.mark.parametrize(
@@ -298,7 +300,8 @@ def test_changelog_real_heading_passes(tree: Path, before: str) -> None:
     set_version(tree, version)
     _refused(tree, f"CHANGELOG has no ## [{version}] heading")
     append_changelog(tree, f"{before}## [{version}] - 2027-01-01")
-    _accepted(tree)
+    proc = run_validator(tree)
+    assert proc.returncode == 0, proc.stderr
 
 
 def _namespace(name: str, controller: str) -> dict:
