@@ -9,9 +9,15 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-FIELDS = "extension-fields.json"
-NAMESPACES = "type-namespaces.json"
-REGISTRIES = (FIELDS, NAMESPACES)
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from validate import SNAPSHOT_RULES  # noqa: E402
+
+ENTRY_KEYS = tuple((name, key) for name, key, _attrs in SNAPSHOT_RULES)
+REGISTRIES = tuple(name for name, _key in ENTRY_KEYS)
+FIELDS = next(name for name, key in ENTRY_KEYS if key == "field_name")
+NAMESPACES = next(name for name, key in ENTRY_KEYS if key == "namespace")
 
 
 def scratch_tree(tmp_path: Path) -> Path:
@@ -53,12 +59,41 @@ def append_changelog(root: Path, text: str) -> None:
         handle.write(f"\n{text}\n")
 
 
+def next_version(root: Path) -> str:
+    """The next minor version, which has no heading yet."""
+    major, minor, _patch = read(root, FIELDS)["version"].split(".")
+    return f"{major}.{int(minor) + 1}.0"
+
+
 def advance(root: Path) -> None:
     """Move both registries to the next minor version, with its heading."""
-    major, minor, _patch = read(root, FIELDS)["version"].split(".")
-    version = f"{major}.{int(minor) + 1}.0"
+    version = next_version(root)
     set_version(root, version)
     append_changelog(root, f"## [{version}] - 2027-01-01")
+
+
+def retire_active(root: Path, name: str) -> None:
+    """Deprecate the first entry that is still active."""
+    def retire(doc: dict) -> None:
+        entry = next(e for e in doc["entries"] if not e.get("deprecated"))
+        entry["deprecated"] = True
+
+    rewrite(root, name, retire)
+
+
+def later_release(root: Path) -> None:
+    """Releases that reorder entries, retire the first one and pass 9.9.9."""
+    def publish(doc: dict) -> None:
+        doc["entries"].reverse()
+        doc["entries"][0]["deprecated"] = True
+        doc["updated"] = "2027-02-01"
+
+    for name in REGISTRIES:
+        rewrite(root, name, publish)
+    major = int(read(root, FIELDS)["version"].split(".")[0])
+    for version in ("9.9.9", f"{major + 9}.0.0"):
+        set_version(root, version)
+        append_changelog(root, f"## [{version}] - 2027-02-01")
 
 
 def snapshot(root: Path) -> None:

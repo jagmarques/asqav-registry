@@ -11,7 +11,15 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from registry_support import FIELDS, NAMESPACES, advance, rewrite, run_validator
+from registry_support import (
+    FIELDS,
+    NAMESPACES,
+    advance,
+    retire_active,
+    rewrite,
+    run_validator,
+    snapshot,
+)
 
 
 def test_missing_jsonschema_fails_loud(tree: Path, tmp_path: Path) -> None:
@@ -57,7 +65,8 @@ def test_renamed_namespace_fails(tree: Path) -> None:
 
 
 def test_deprecated_flip_stays_green(tree: Path) -> None:
-    rewrite(tree, FIELDS, lambda doc: doc["entries"][0].update(deprecated=True))
+    snapshot(tree)
+    retire_active(tree, FIELDS)
     advance(tree)
     proc = run_validator(tree)
     assert proc.returncode == 0, proc.stderr

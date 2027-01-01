@@ -35,11 +35,19 @@ SNAPSHOT_RULES = (
     ("type-namespaces.json", "namespace", ("change_controller",)),
 )
 VERSION_PATTERN = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)$")
-# Markdown shows no heading inside a fence or a comment; one left open runs on
-HIDDEN_MARKDOWN = re.compile(
-    r"^ {0,3}(?P<fence>(?P<mark>[`~])(?P=mark){2,}).*?"
-    r"(?:^ {0,3}(?P=fence)(?P=mark)*[ \t]*$|\Z)|<!--.*?(?:-->|\Z)",
-    re.MULTILINE | re.DOTALL,
+FENCE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
+RAW_TEXT_TAG = r"(?:pre|script|style|textarea)"
+# How the HTML blocks of CommonMark 4.6 begin and end, the first match wins
+HTML_BLOCKS = (
+    (re.compile(r" {0,3}<!--"), re.compile(r"-->")),
+    (
+        re.compile(rf" {{0,3}}<{RAW_TEXT_TAG}(?:[\s>]|$)", re.IGNORECASE),
+        re.compile(rf"</{RAW_TEXT_TAG}>", re.IGNORECASE),
+    ),
+    (re.compile(r" {0,3}<\?"), re.compile(r"\?>")),
+    (re.compile(r" {0,3}<!\[CDATA\["), re.compile(r"\]\]>")),
+    (re.compile(r" {0,3}<![A-Za-z]"), re.compile(r">")),
+    (re.compile(r" {0,3}</?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)"), re.compile(r"^\s*$")),
 )
 CHANGELOG_HEADING = re.compile(r"^## \[([^\]\s]+)\](?:\s+-\s+.*)?\s*$")
 
@@ -97,11 +105,8 @@ def check_namespaces(doc: dict, errors: list[str]) -> None:
         if ns in seen:
             errors.append(f"type-namespaces: duplicate namespace {ns!r}")
         seen.add(ns)
-        # The registered unit is `root:category` (e.g. protectmcp:decision); the bare root is
-        # not itself an entry, and no `type` value is ever the bare root. So a parent is
-        # required only from the third level down, which is where the document's parent:suffix
-        # delegation rule actually bites: protectmcp:lifecycle:risk_acceptance inherits its
-        # change controller from protectmcp:lifecycle, and an orphan there would have none.
+        # A bare root is optional, so a parent is required from the third level
+        # down, where an orphan would have no controller to inherit
         if ns.count(":") >= 2:
             parent = ns.rsplit(":", 1)[0]
             parent_entry = entries.get(parent)
@@ -241,15 +246,39 @@ def check_version_advance(
         )
 
 
+def _hidden_block_end(line: str) -> re.Pattern[str] | None:
+    """What ends the code or HTML block that this line leaves open, if it does."""
+    fence = FENCE.match(line)
+    if fence is not None:
+        mark = fence.group(1) or fence.group(2)
+        return re.compile(rf"^ {{0,3}}{mark}{mark[0]}*[ \t]*$")
+    for start, end in HTML_BLOCKS:
+        if start.match(line):
+            return None if end.search(line) else end
+    return None
+
+
+def _changelog_versions(text: str) -> set[str]:
+    """The versions whose heading a reader of the rendered CHANGELOG sees."""
+    versions: set[str] = set()
+    end: re.Pattern[str] | None = None
+    # Markdown ends a line at a newline only, splitlines() at more characters
+    for line in text.split("\n"):
+        if end is not None:
+            end = None if end.search(line) else end
+            continue
+        heading = CHANGELOG_HEADING.match(line)
+        if heading is None:
+            end = _hidden_block_end(line)
+        else:
+            versions.add(heading.group(1))
+    return versions
+
+
 def check_changelog_version(fields: dict, errors: list[str]) -> None:
     """The shipped version must have its own line-anchored CHANGELOG heading."""
-    headings = set()
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    for line in HIDDEN_MARKDOWN.sub(" ", text).splitlines():
-        match = CHANGELOG_HEADING.match(line)
-        if match is not None:
-            headings.add(match.group(1))
-    if fields["version"] not in headings:
+    if fields["version"] not in _changelog_versions(text):
         errors.append(f"CHANGELOG has no ## [{fields['version']}] heading")
 
 

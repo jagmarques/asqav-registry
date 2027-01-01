@@ -10,13 +10,17 @@ from pathlib import Path
 import pytest
 import yaml
 from registry_support import (
+    ENTRY_KEYS,
     FIELDS,
     NAMESPACES,
     REGISTRIES,
     REPO_ROOT,
+    SNAPSHOT_RULES,
     advance,
     append_changelog,
+    next_version,
     read,
+    retire_active,
     rewrite,
     run_validator,
     set_version,
@@ -24,6 +28,9 @@ from registry_support import (
 )
 
 UNCHANGED_VERSION = "entries changed but version stayed"
+PER_REGISTRY = pytest.mark.parametrize(
+    ("name", "key"), ENTRY_KEYS, ids=[key for _name, key in ENTRY_KEYS]
+)
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "validate.yml"
 
 
@@ -112,10 +119,7 @@ def test_duplicate_member_in_previous_baseline_fails(tree: Path) -> None:
     _refused(tree, "duplicate JSON member: change_controller")
 
 
-@pytest.mark.parametrize(
-    ("name", "key"), [(FIELDS, "field_name"), (NAMESPACES, "namespace")],
-    ids=["fields", "namespaces"],
-)
+@PER_REGISTRY
 def test_duplicate_entry_in_previous_baseline_fails(tree: Path, name: str, key: str) -> None:
     advance(tree)
     _accepted(tree)
@@ -124,8 +128,8 @@ def test_duplicate_entry_in_previous_baseline_fails(tree: Path, name: str, key: 
         entries = doc[name]["entries"]
         entries.insert(0, {**entries[0], "change_controller": "Mallory"})
 
+    identity = read(tree, "previous.json")[name]["entries"][0][key]
     rewrite(tree, "previous.json", conflict)
-    identity = read(tree, name)["entries"][0][key]
     _refused(tree, f"compat: {name}: baseline lists {key} {identity!r} twice")
 
 
@@ -141,9 +145,14 @@ def test_baseline_entry_without_a_name_fails(tree: Path) -> None:
 def test_baseline_without_version_fails(tree: Path, names: tuple[str, ...]) -> None:
     snapshot(tree)
     for name in names:
-        rewrite(tree, name, lambda doc: doc["entries"][0].update(deprecated=True))
+        retire_active(tree, name)
         rewrite(tree, "previous.json", lambda doc: doc[name].pop("version"))
     _refused(tree, *[f"baseline {name} has no valid version: None" for name in names])
+
+
+def test_scratch_snapshot_holds_every_registry_of_the_rules(tree: Path) -> None:
+    snapshot(tree)
+    assert sorted(read(tree, "previous.json")) == sorted(rule[0] for rule in SNAPSHOT_RULES)
 
 
 def test_missing_previous_baseline_fails_closed(tree: Path) -> None:
@@ -167,10 +176,7 @@ def test_removal_of_post_initial_release_entry_fails(tree: Path) -> None:
     _refused(tree, "field_name 'invocation_ref' removed or renamed")
 
 
-@pytest.mark.parametrize(
-    ("name", "key"), [(FIELDS, "field_name"), (NAMESPACES, "namespace")],
-    ids=["fields", "namespaces"],
-)
+@PER_REGISTRY
 def test_base_ref_gate_rejects_removed_entry_when_baseline_is_edited(
     tree: Path, name: str, key: str
 ) -> None:
@@ -237,7 +243,7 @@ def test_new_entry_without_version_bump_fails(tree: Path) -> None:
 
 def test_deprecation_without_version_bump_fails(tree: Path) -> None:
     snapshot(tree)
-    rewrite(tree, FIELDS, lambda doc: doc["entries"][0].update(deprecated=True))
+    retire_active(tree, FIELDS)
     _refused(tree, UNCHANGED_VERSION)
 
 
@@ -248,28 +254,50 @@ def test_new_entry_with_bump_and_heading_passes(tree: Path) -> None:
     _accepted(tree)
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "prose mentioning ## [9.9.9] inline",
-        "```markdown\n## [9.9.9] - 2027-01-01\n```",
-        "~~~~\n~~~\n## [9.9.9]\n~~~~",
-        "```\n## [9.9.9]",
-        "<!--\n## [9.9.9]\n-->",
-        "<!-- note -->## [9.9.9]",
-    ],
-    ids=["inline", "fence", "long-fence", "open-fence", "comment", "after-comment"],
-)
+HIDDEN_HEADINGS = {
+    "inline": "prose mentioning ## [{version}] inline",
+    "fence": "~~~markdown\n## [{version}] - 2027-01-01\n~~~",
+    "backtick-fence": "```markdown\n## [{version}] - 2027-01-01\n```",
+    "long-fence": "~~~~\n~~~\n## [{version}]\n~~~~",
+    "open-fence": "```\n## [{version}]",
+    "comment": "<!--\n## [{version}]\n-->",
+    "after-comment": "<!-- note -->## [{version}]",
+    "split-by-comment": "##<!-- note -->[{version}]",
+    "raw-text": "<pre>\n\n## [{version}]\n</pre>",
+    "instruction": "<?note\n\n## [{version}]\n?>",
+    "cdata": "<![CDATA[\n\n## [{version}]\n]]>",
+    "declaration": "<!NOTE\n\n## [{version}]\n>",
+    "tag": "<div>\n## [{version}]\n</div>",
+    "line-separator": "note\u2028## [{version}]",
+}
+TEXT_BEFORE_A_HEADING = {
+    "nothing": "",
+    "fence": "```\ncode\n```\n",
+    "comment": "<!-- note -->\n",
+    "comment-in-code": "Write `<!--` to open a comment.\n",
+    "code-span": "```code``` in a line\n",
+    "tag": "<details>\n\n",
+    "autolink": "<https://example.invalid>\n",
+}
+
+
+@pytest.mark.parametrize("text", HIDDEN_HEADINGS.values(), ids=HIDDEN_HEADINGS.keys())
 def test_changelog_text_that_is_no_heading_does_not_count(tree: Path, text: str) -> None:
-    set_version(tree, "9.9.9")
-    append_changelog(tree, text)
-    _refused(tree, "CHANGELOG has no ## [9.9.9] heading")
+    version = next_version(tree)
+    set_version(tree, version)
+    append_changelog(tree, text.format(version=version))
+    _refused(tree, f"CHANGELOG has no ## [{version}] heading")
 
 
-@pytest.mark.parametrize("before", ["", "```\ncode\n```\n", "<!-- note -->\n"])
+@pytest.mark.parametrize(
+    "before", TEXT_BEFORE_A_HEADING.values(), ids=TEXT_BEFORE_A_HEADING.keys()
+)
 def test_changelog_real_heading_passes(tree: Path, before: str) -> None:
-    set_version(tree, "9.9.9")
-    append_changelog(tree, f"{before}## [9.9.9] - 2027-01-01")
+    snapshot(tree)
+    version = next_version(tree)
+    set_version(tree, version)
+    _refused(tree, f"CHANGELOG has no ## [{version}] heading")
+    append_changelog(tree, f"{before}## [{version}] - 2027-01-01")
     _accepted(tree)
 
 
@@ -348,37 +376,59 @@ def _workflow() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
+def _triggers(workflow: dict) -> dict:
+    # YAML 1.1 reads the bare key on as true
+    return workflow.get("on", workflow.get(True))
+
+
 def test_workflow_does_not_run_pull_request_code_on_self_hosted_runner() -> None:
     workflow = _workflow()
-    triggers = workflow.get("on", workflow.get(True, {}))
-    assert "pull_request" in triggers
+    assert "pull_request" in _triggers(workflow)
     for job in workflow["jobs"].values():
         runs_on = job.get("runs-on")
         assert runs_on == "ubuntu-latest", runs_on
 
 
-def _base_gate(workflow: dict) -> list:
-    """What decides the base comparison: the checkout depth, when it runs, what it runs."""
-    steps = workflow["jobs"]["validate"]["steps"]
-    checkout = [s.get("with") for s in steps if s.get("uses", "").startswith("actions/checkout@")]
-    gate = [s for s in steps if "check_base_compat.py" in s.get("run", "")]
-    return [checkout, [(s.get("if"), s["run"], s.get("continue-on-error")) for s in gate]]
+def _base_gate(workflow: dict) -> dict:
+    """All that decides whether and how the base comparison runs."""
+    job = workflow["jobs"]["validate"]
+    steps = job["steps"]
+    return {
+        "triggers": _triggers(workflow),
+        "job": {key: value for key, value in job.items() if key != "steps"},
+        "checkout": [
+            s.get("with") for s in steps if s.get("uses", "").startswith("actions/checkout@")
+        ],
+        "gate": [
+            {key: value for key, value in s.items() if key != "name"}
+            for s in steps if "check_base_compat.py" in s.get("run", "")
+        ],
+    }
 
 
 def test_workflow_checks_against_base_branch_on_pull_request() -> None:
-    wanted = [
-        [{"fetch-depth": 2}],
-        [("github.event_name == 'pull_request'",
-          'python3 tools/check_base_compat.py "HEAD^1"', None)],
-    ]
+    main_only = {"branches": ["main"]}
+    wanted = {
+        "triggers": {"push": main_only, "pull_request": main_only},
+        "job": {"runs-on": "ubuntu-latest"},
+        "checkout": [{"fetch-depth": 2}],
+        "gate": [{
+            "if": "github.event_name == 'pull_request'",
+            "run": 'python3 tools/check_base_compat.py "HEAD^1"',
+        }],
+    }
     assert _base_gate(_workflow()) == wanted
     text = WORKFLOW.read_text(encoding="utf-8")
+    runner = "    runs-on: ubuntu-latest\n"
     for old, new in [
         ("== 'pull_request'", "!= 'pull_request'"),
         ('"HEAD^1"', '"HEAD"'),
         ('"HEAD^1"', '"origin/main"'),
         ("fetch-depth: 2", "fetch-depth: 1"),
+        ("  pull_request:\n", "  pull_request:\n    paths: [docs/**]\n"),
+        (runner, f"{runner}    if: github.event_name != 'pull_request'\n"),
+        (runner, f"{runner}    continue-on-error: true\n"),
     ]:
-        # NEGCTL: one word apart, and the gate compares nothing or a moving branch
+        # NEGCTL: one word or line apart, and the gate is off or compares nothing
         assert text.count(old) == 1, old
         assert _base_gate(yaml.safe_load(text.replace(old, new))) != wanted, new
