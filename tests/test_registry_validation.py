@@ -3,40 +3,28 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
-import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
+from registry_support import (
+    FIELDS,
+    NAMESPACES,
+    REGISTRIES,
+    REPO_ROOT,
+    advance,
+    append_changelog,
+    read,
+    rewrite,
+    run_validator,
+    set_version,
+    snapshot,
+)
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _scratch_tree(tmp_path: Path) -> Path:
-    root = tmp_path / "registry-copy"
-    shutil.copytree(
-        REPO_ROOT,
-        root,
-        ignore=shutil.ignore_patterns(".git", "__pycache__", "node_modules"),
-    )
-    return root
-
-
-def _run_validator(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "validate.py", *args], cwd=root, capture_output=True, text=True
-    )
-
-
-def _rewrite(root: Path, name: str, mutate) -> None:
-    path = root / "registry" / name
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    mutate(doc)
-    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+UNCHANGED_VERSION = "entries changed but version stayed"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "validate.yml"
 
 
 def _replace_text(root: Path, name: str, old: str, new: str) -> None:
@@ -46,37 +34,48 @@ def _replace_text(root: Path, name: str, old: str, new: str) -> None:
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
-def _set_version(root: Path, version: str) -> None:
-    _rewrite(root, "extension-fields.json", lambda doc: doc.update(version=version))
-    _rewrite(root, "type-namespaces.json", lambda doc: doc.update(version=version))
+def _refused(root: Path, *words: str) -> None:
+    proc = run_validator(root)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    for word in words:
+        assert word in proc.stderr
 
 
-def _add_heading(root: Path, version: str, prefix: str = "##") -> None:
-    with (root / "CHANGELOG.md").open("a", encoding="utf-8") as handle:
-        handle.write(f"\n{prefix} [{version}] - 2027-01-01\n")
+def _accepted(root: Path) -> None:
+    proc = run_validator(root)
+    assert proc.returncode == 0, proc.stderr
 
 
-def _load_tool(root: Path):
-    path = root / "tools" / "check_base_compat.py"
-    assert path.is_file(), "tools/check_base_compat.py is missing"
-    spec = importlib.util.spec_from_file_location("check_base_compat_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+def _git(root: Path, *args: str) -> None:
+    config = ["-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+              "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", str(root), *config, *args], check=True, capture_output=True)
+
+
+def _commit(root: Path) -> None:
+    _git(root, "init", "-q")
+    _git(root, "add", *[f"registry/{name}" for name in REGISTRIES])
+    _git(root, "commit", "-q", "-m", "base")
+
+
+def _check_base(root: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "tools/check_base_compat.py", "HEAD"],
+        cwd=root, capture_output=True, text=True,
+    )
 
 
 @pytest.mark.parametrize(
     ("name", "old", "new", "member"),
     [
         (
-            "extension-fields.json",
+            FIELDS,
             '"scope": "signed-payload"',
             '"scope": "bogus-scope", "scope": "signed-payload"',
             "scope",
         ),
         (
-            "type-namespaces.json",
+            NAMESPACES,
             '"change_controller": "Asqav"',
             '"change_controller": "ThirdParty", "change_controller": "Asqav"',
             "change_controller",
@@ -84,132 +83,140 @@ def _load_tool(root: Path):
     ],
 )
 def test_duplicate_json_member_fails_naming_member(
-    tmp_path: Path, name: str, old: str, new: str, member: str
+    tree: Path, name: str, old: str, new: str, member: str
 ) -> None:
-    root = _scratch_tree(tmp_path)
-    _replace_text(root, name, old, new)
-    proc = _run_validator(root)
+    _replace_text(tree, name, old, new)
+    _refused(tree, f"duplicate JSON member: {member}")
+
+
+def test_nonstandard_json_constant_fails(tree: Path) -> None:
+    _replace_text(tree, FIELDS, "{", '{"note_extra": NaN,')
+    _refused(tree, "invalid JSON constant: NaN")
+
+
+def test_missing_controller_reports_the_schema_error(tree: Path) -> None:
+    rewrite(tree, NAMESPACES, lambda doc: doc["entries"][0].pop("change_controller"))
+    proc = run_validator(tree)
     assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert f"duplicate JSON member: {member}" in proc.stderr
+    assert "'change_controller' is a required property" in proc.stderr
+    assert "Traceback" not in proc.stderr
 
 
-def test_nonstandard_json_constant_fails(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
+def test_duplicate_member_in_previous_baseline_fails(tree: Path) -> None:
     _replace_text(
-        root,
-        "extension-fields.json",
-        '"updated": "2026-10-24",',
-        '"updated": "2026-10-24",\n  "note_extra": NaN,',
-    )
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "invalid JSON constant: NaN" in proc.stderr
-
-
-def test_duplicate_member_in_previous_baseline_fails(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    _replace_text(
-        root,
+        tree,
         "previous.json",
         '"change_controller": "Asqav"',
         '"change_controller": "ThirdParty", "change_controller": "Asqav"',
     )
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "duplicate JSON member: change_controller" in proc.stderr
+    _refused(tree, "duplicate JSON member: change_controller")
 
 
-def test_missing_previous_baseline_fails_closed(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    (root / "registry" / "previous.json").unlink()
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "previous.json" in proc.stderr
+@pytest.mark.parametrize(
+    ("name", "key"), [(FIELDS, "field_name"), (NAMESPACES, "namespace")],
+    ids=["fields", "namespaces"],
+)
+def test_duplicate_entry_in_previous_baseline_fails(tree: Path, name: str, key: str) -> None:
+    advance(tree)
+    _accepted(tree)
+
+    def conflict(doc: dict) -> None:
+        entries = doc[name]["entries"]
+        entries.insert(0, {**entries[0], "change_controller": "Mallory"})
+
+    rewrite(tree, "previous.json", conflict)
+    identity = read(tree, name)["entries"][0][key]
+    _refused(tree, f"compat: {name}: baseline lists {key} {identity!r} twice")
+
+
+def test_baseline_entry_without_a_name_fails(tree: Path) -> None:
+    advance(tree)
+    rewrite(tree, "previous.json", lambda doc: doc[FIELDS]["entries"].append({"scope": "x"}))
+    _refused(tree, f"compat: {FIELDS}: baseline entry without field_name")
+
+
+@pytest.mark.parametrize(
+    "names", [(FIELDS,), (NAMESPACES,), REGISTRIES], ids=["fields", "namespaces", "both"]
+)
+def test_baseline_without_version_fails(tree: Path, names: tuple[str, ...]) -> None:
+    snapshot(tree)
+    for name in names:
+        rewrite(tree, name, lambda doc: doc["entries"][0].update(deprecated=True))
+        rewrite(tree, "previous.json", lambda doc: doc[name].pop("version"))
+    _refused(tree, *[f"baseline {name} has no valid version: None" for name in names])
+
+
+def test_missing_previous_baseline_fails_closed(tree: Path) -> None:
+    (tree / "registry" / "previous.json").unlink()
+    _refused(tree, "previous.json")
 
 
 @pytest.mark.parametrize("baseline", ["{}", "null", "[]"])
-def test_empty_or_malformed_previous_baseline_fails_closed(
-    tmp_path: Path, baseline: str
-) -> None:
-    root = _scratch_tree(tmp_path)
-    (root / "registry" / "previous.json").write_text(baseline + "\n", encoding="utf-8")
-    proc = _run_validator(root)
+def test_empty_or_malformed_previous_baseline_fails_closed(tree: Path, baseline: str) -> None:
+    (tree / "registry" / "previous.json").write_text(baseline + "\n", encoding="utf-8")
+    proc = run_validator(tree)
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "previous.json" in proc.stderr or "baseline snapshot" in proc.stderr
 
 
-def test_removal_of_post_initial_release_entry_fails(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-
+def test_removal_of_post_initial_release_entry_fails(tree: Path) -> None:
     def drop(doc: dict) -> None:
         doc["entries"] = [e for e in doc["entries"] if e["field_name"] != "invocation_ref"]
 
-    _rewrite(root, "extension-fields.json", drop)
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "invocation_ref" in proc.stderr
+    rewrite(tree, FIELDS, drop)
+    _refused(tree, "field_name 'invocation_ref' removed or renamed")
 
 
+@pytest.mark.parametrize(
+    ("name", "key"), [(FIELDS, "field_name"), (NAMESPACES, "namespace")],
+    ids=["fields", "namespaces"],
+)
 def test_base_ref_gate_rejects_removed_entry_when_baseline_is_edited(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Path, name: str, key: str
 ) -> None:
-    root = _scratch_tree(tmp_path)
-    base_fields = json.loads(
-        (root / "registry" / "extension-fields.json").read_text(encoding="utf-8")
-    )
-    base_namespaces = json.loads(
-        (root / "registry" / "type-namespaces.json").read_text(encoding="utf-8")
-    )
-
-    def drop(doc: dict) -> None:
-        doc["entries"] = [
-            e for e in doc["entries"] if e["field_name"] != "authorized_under_mandate"
-        ]
-
-    _rewrite(root, "extension-fields.json", drop)
-    _rewrite(root, "previous.json", lambda doc: drop(doc["extension-fields.json"]))
-
-    module = _load_tool(root)
-    texts = {
-        "registry/extension-fields.json": json.dumps(base_fields),
-        "registry/type-namespaces.json": json.dumps(base_namespaces),
-    }
-    monkeypatch.setattr(module, "_git_show", lambda ref, path: texts[path])
-    errors = module.check_ref("origin/main")
-    assert any("authorized_under_mandate" in err for err in errors), errors
+    _commit(tree)
+    removed = read(tree, name)["entries"][-1][key]
+    rewrite(tree, name, lambda doc: doc["entries"].pop())
+    snapshot(tree)
+    advance(tree)
+    proc = _check_base(tree)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"base HEAD: {name}: {key} {removed!r} removed or renamed" in proc.stderr
 
 
-def test_base_ref_gate_rejects_scope_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    root = _scratch_tree(tmp_path)
-    base_fields = json.loads(
-        (root / "registry" / "extension-fields.json").read_text(encoding="utf-8")
-    )
-    base_namespaces = json.loads(
-        (root / "registry" / "type-namespaces.json").read_text(encoding="utf-8")
-    )
+def test_base_ref_gate_rejects_scope_change(tree: Path) -> None:
+    _commit(tree)
 
     def rescope(doc: dict) -> None:
         for entry in doc["entries"]:
             if entry["field_name"] == "anchors":
                 entry["scope"] = "signed-payload"
 
-    _rewrite(root, "extension-fields.json", rescope)
-    module = _load_tool(root)
-    texts = {
-        "registry/extension-fields.json": json.dumps(base_fields),
-        "registry/type-namespaces.json": json.dumps(base_namespaces),
-    }
-    monkeypatch.setattr(module, "_git_show", lambda ref, path: texts[path])
-    errors = module.check_ref("origin/main")
-    assert any("anchors" in err and "scope changed" in err for err in errors), errors
-
-
-def test_version_rollback_fails(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    _set_version(root, "1.1.0")
-    proc = _run_validator(root)
+    rewrite(tree, FIELDS, rescope)
+    advance(tree)
+    proc = _check_base(tree)
     assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "lower than previous release" in proc.stderr
+    assert f"{FIELDS}: 'anchors': scope changed" in proc.stderr
+
+
+def test_base_ref_gate_rejects_an_addition_without_version_bump(tree: Path) -> None:
+    _commit(tree)
+    rewrite(tree, FIELDS, lambda doc: doc["entries"].append(_new_field()))
+    snapshot(tree)
+    # NEGCTL: previous.json agrees with the edit, only the base commit does not
+    _accepted(tree)
+    proc = _check_base(tree)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert UNCHANGED_VERSION in proc.stderr
+    assert "1 problem(s)" in proc.stderr
+    advance(tree)
+    proc = _check_base(tree)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_version_rollback_fails(tree: Path) -> None:
+    set_version(tree, "0.0.1")
+    _refused(tree, "lower than previous release")
 
 
 def _new_field() -> dict:
@@ -222,148 +229,106 @@ def _new_field() -> dict:
     }
 
 
-def test_new_entry_without_version_bump_fails(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    _rewrite(root, "extension-fields.json", lambda doc: doc["entries"].append(_new_field()))
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "entries changed but version stayed" in proc.stderr
+def test_new_entry_without_version_bump_fails(tree: Path) -> None:
+    snapshot(tree)
+    rewrite(tree, FIELDS, lambda doc: doc["entries"].append(_new_field()))
+    _refused(tree, UNCHANGED_VERSION)
 
 
-def test_deprecation_without_version_bump_fails(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    _rewrite(
-        root, "extension-fields.json", lambda doc: doc["entries"][0].update(deprecated=True)
-    )
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "entries changed but version stayed" in proc.stderr
+def test_deprecation_without_version_bump_fails(tree: Path) -> None:
+    snapshot(tree)
+    rewrite(tree, FIELDS, lambda doc: doc["entries"][0].update(deprecated=True))
+    _refused(tree, UNCHANGED_VERSION)
 
 
-def test_new_entry_with_bump_and_heading_passes(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    _rewrite(root, "extension-fields.json", lambda doc: doc["entries"].append(_new_field()))
-    _set_version(root, "1.4.0")
-    _add_heading(root, "1.4.0")
-    proc = _run_validator(root)
-    assert proc.returncode == 0, proc.stderr
+def test_new_entry_with_bump_and_heading_passes(tree: Path) -> None:
+    snapshot(tree)
+    rewrite(tree, FIELDS, lambda doc: doc["entries"].append(_new_field()))
+    advance(tree)
+    _accepted(tree)
 
 
-def test_changelog_inline_prose_does_not_satisfy_heading(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    _set_version(root, "9.9.9")
-    with (root / "CHANGELOG.md").open("a", encoding="utf-8") as handle:
-        handle.write("\nprose mentioning ## [9.9.9] inline\n")
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "CHANGELOG has no ## [9.9.9] heading" in proc.stderr
+@pytest.mark.parametrize(
+    "text",
+    [
+        "prose mentioning ## [9.9.9] inline",
+        "```markdown\n## [9.9.9] - 2027-01-01\n```",
+        "~~~~\n~~~\n## [9.9.9]\n~~~~",
+        "```\n## [9.9.9]",
+        "<!--\n## [9.9.9]\n-->",
+        "<!-- note -->## [9.9.9]",
+    ],
+    ids=["inline", "fence", "long-fence", "open-fence", "comment", "after-comment"],
+)
+def test_changelog_text_that_is_no_heading_does_not_count(tree: Path, text: str) -> None:
+    set_version(tree, "9.9.9")
+    append_changelog(tree, text)
+    _refused(tree, "CHANGELOG has no ## [9.9.9] heading")
 
 
-def test_changelog_real_heading_passes(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    _set_version(root, "9.9.9")
-    _add_heading(root, "9.9.9")
-    proc = _run_validator(root)
-    assert proc.returncode == 0, proc.stderr
+@pytest.mark.parametrize("before", ["", "```\ncode\n```\n", "<!-- note -->\n"])
+def test_changelog_real_heading_passes(tree: Path, before: str) -> None:
+    set_version(tree, "9.9.9")
+    append_changelog(tree, f"{before}## [9.9.9] - 2027-01-01")
+    _accepted(tree)
 
 
-def test_new_reserved_namespace_rejected_even_with_asqav_controller(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    entry = {
-        "namespace": "protectmcp:impersonate",
+def _namespace(name: str, controller: str) -> dict:
+    return {
+        "namespace": name,
         "description": "Probe",
         "reference": "https://example.invalid/spec",
-        "change_controller": "Asqav",
+        "change_controller": controller,
     }
-    _rewrite(root, "type-namespaces.json", lambda doc: doc["entries"].append(entry))
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "protectmcp:impersonate" in proc.stderr
-    assert "not an allowlisted" in proc.stderr
 
 
-def test_allowlisted_reserved_namespace_with_foreign_controller_rejected(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
+def _register(root: Path, *entries: dict) -> None:
+    rewrite(root, NAMESPACES, lambda doc: doc["entries"].extend(entries))
+    advance(root)
 
+
+def test_new_reserved_namespace_rejected_even_with_asqav_controller(tree: Path) -> None:
+    _register(tree, _namespace("protectmcp:impersonate", "Asqav"))
+    _refused(tree, "'protectmcp:impersonate' is under the reserved", "not an allowlisted")
+
+
+def test_allowlisted_reserved_namespace_with_foreign_controller_rejected(tree: Path) -> None:
     def change(doc: dict) -> None:
         for entry in doc["entries"]:
             if entry["namespace"] == "protectmcp:restraint":
                 entry["change_controller"] = "Mallory"
 
-    _rewrite(root, "type-namespaces.json", change)
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "protectmcp:restraint" in proc.stderr
-    assert "Mallory" in proc.stderr
+    rewrite(tree, NAMESPACES, change)
+    _refused(
+        tree,
+        "'protectmcp:restraint' is under the reserved 'protectmcp' root "
+        "but its change_controller is 'Mallory'",
+    )
 
 
-def test_sub_namespace_controller_mismatch_fails(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    entries = [
-        {
-            "namespace": "acme:widget",
-            "description": "Parent",
-            "reference": "https://example.invalid/parent",
-            "change_controller": "Acme",
-        },
-        {
-            "namespace": "acme:widget:sub",
-            "description": "Child",
-            "reference": "https://example.invalid/child",
-            "change_controller": "Mallory",
-        },
-    ]
-    _rewrite(root, "type-namespaces.json", lambda doc: doc["entries"].extend(entries))
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "acme:widget:sub" in proc.stderr
-    assert "does not match parent" in proc.stderr
+def test_sub_namespace_controller_mismatch_fails(tree: Path) -> None:
+    _register(tree, _namespace("acme:widget", "Acme"), _namespace("acme:widget:sub", "Mallory"))
+    _refused(tree, "'acme:widget:sub' change_controller 'Mallory' does not match parent")
 
 
-def test_one_colon_root_controller_conflict_fails(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    entries = [
-        {
-            "namespace": "acme:widget",
-            "description": "One",
-            "reference": "https://example.invalid/one",
-            "change_controller": "Acme",
-        },
-        {
-            "namespace": "acme:other",
-            "description": "Two",
-            "reference": "https://example.invalid/two",
-            "change_controller": "Mallory",
-        },
-    ]
-    _rewrite(root, "type-namespaces.json", lambda doc: doc["entries"].extend(entries))
-    proc = _run_validator(root)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "acme:other" in proc.stderr
-    assert "conflicts with" in proc.stderr
+@pytest.mark.parametrize(
+    "names",
+    [("acme:widget", "acme:other"), ("acme", "acme:widget"), ("acme:widget", "acme")],
+    ids=["two-children", "root-first", "root-last"],
+)
+def test_root_controller_conflict_fails(tree: Path, names: tuple[str, str]) -> None:
+    first, second = names
+    registered = read(tree, NAMESPACES)["entries"]
+    _register(tree, _namespace(first, "Acme"), _namespace(second, "Mallory"))
+    _refused(tree, f"{second!r} under root 'acme'", f"conflicts with {first!r}")
+    rewrite(tree, NAMESPACES, lambda doc: doc.update(entries=registered))
+    _register(tree, _namespace(first, "Acme"), _namespace(second, "Acme"))
+    _accepted(tree)
 
 
-def test_matching_sub_namespace_controller_passes(tmp_path: Path) -> None:
-    root = _scratch_tree(tmp_path)
-    entries = [
-        {
-            "namespace": "acme:widget",
-            "description": "Parent",
-            "reference": "https://example.invalid/parent",
-            "change_controller": "Acme",
-        },
-        {
-            "namespace": "acme:widget:sub",
-            "description": "Child",
-            "reference": "https://example.invalid/child",
-            "change_controller": "Acme",
-        },
-    ]
-    _rewrite(root, "type-namespaces.json", lambda doc: doc["entries"].extend(entries))
-    _set_version(root, "1.4.0")
-    _add_heading(root, "1.4.0")
-    proc = _run_validator(root)
-    assert proc.returncode == 0, proc.stderr
+def test_matching_sub_namespace_controller_passes(tree: Path) -> None:
+    _register(tree, _namespace("acme:widget", "Acme"), _namespace("acme:widget:sub", "Acme"))
+    _accepted(tree)
 
 
 def test_manifest_covers_previous_baseline() -> None:
@@ -379,10 +344,12 @@ def test_manifest_covers_previous_baseline() -> None:
     assert entries["registry/previous.json"] == actual
 
 
+def _workflow() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
 def test_workflow_does_not_run_pull_request_code_on_self_hosted_runner() -> None:
-    workflow = yaml.safe_load(
-        (REPO_ROOT / ".github" / "workflows" / "validate.yml").read_text(encoding="utf-8")
-    )
+    workflow = _workflow()
     triggers = workflow.get("on", workflow.get(True, {}))
     assert "pull_request" in triggers
     for job in workflow["jobs"].values():
@@ -390,19 +357,28 @@ def test_workflow_does_not_run_pull_request_code_on_self_hosted_runner() -> None
         assert runs_on == "ubuntu-latest", runs_on
 
 
+def _base_gate(workflow: dict) -> list:
+    """What decides the base comparison: the checkout depth, when it runs, what it runs."""
+    steps = workflow["jobs"]["validate"]["steps"]
+    checkout = [s["with"] for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+    gate = [s for s in steps if "check_base_compat.py" in s.get("run", "")]
+    return [checkout, [(s.get("if"), s["run"], s.get("continue-on-error")) for s in gate]]
+
+
 def test_workflow_checks_against_base_branch_on_pull_request() -> None:
-    workflow = yaml.safe_load(
-        (REPO_ROOT / ".github" / "workflows" / "validate.yml").read_text(encoding="utf-8")
-    )
-    steps = [
-        step
-        for job in workflow["jobs"].values()
-        for step in job.get("steps", [])
-        if isinstance(step, dict)
+    wanted = [
+        [{"fetch-depth": 2}],
+        [("github.event_name == 'pull_request'",
+          'python3 tools/check_base_compat.py "HEAD^1"', None)],
     ]
-    base_steps = [
-        step for step in steps if "check_base_compat.py" in (step.get("run") or "")
-    ]
-    assert base_steps, "workflow must compare registry against the base branch"
-    assert any("pull_request" in str(step.get("if", "")) for step in base_steps)
-    assert any("git fetch" in str(step.get("run", "")) for step in base_steps)
+    assert _base_gate(_workflow()) == wanted
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for old, new in [
+        ("== 'pull_request'", "!= 'pull_request'"),
+        ('"HEAD^1"', '"HEAD"'),
+        ('"HEAD^1"', '"origin/main"'),
+        ("fetch-depth: 2", "fetch-depth: 1"),
+    ]:
+        # NEGCTL: one word apart, and the gate compares nothing or a moving branch
+        assert text.count(old) == 1, old
+        assert _base_gate(yaml.safe_load(text.replace(old, new))) != wanted, new

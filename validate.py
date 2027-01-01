@@ -35,6 +35,12 @@ SNAPSHOT_RULES = (
     ("type-namespaces.json", "namespace", ("change_controller",)),
 )
 VERSION_PATTERN = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)$")
+# Markdown shows no heading inside a fence or a comment; one left open runs on
+HIDDEN_MARKDOWN = re.compile(
+    r"^ {0,3}(?P<fence>(?P<mark>[`~])(?P=mark){2,}).*?"
+    r"(?:^ {0,3}(?P=fence)(?P=mark)*[ \t]*$|\Z)|<!--.*?(?:-->|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
 CHANGELOG_HEADING = re.compile(r"^## \[([^\]\s]+)\](?:\s+-\s+.*)?\s*$")
 
 
@@ -111,15 +117,12 @@ def check_namespaces(doc: dict, errors: list[str]) -> None:
                     f"parent {parent!r} controller {parent_entry['change_controller']!r}"
                 )
         root = ns.split(":", 1)[0]
-        if ":" in ns:
-            known = root_controllers.get(root)
-            if known is None:
-                root_controllers[root] = (ns, controller)
-            elif known[1] != controller:
-                errors.append(
-                    f"type-namespaces: {ns!r} under root {root!r} change_controller "
-                    f"{controller!r} conflicts with {known[0]!r} controller {known[1]!r}"
-                )
+        known = root_controllers.setdefault(root, (ns, controller))
+        if known[1] != controller:
+            errors.append(
+                f"type-namespaces: {ns!r} under root {root!r} change_controller "
+                f"{controller!r} conflicts with {known[0]!r} controller {known[1]!r}"
+            )
 
 
 def check_reserved_namespace_is_ours(doc: dict, errors: list[str]) -> None:
@@ -154,6 +157,20 @@ def _previous_snapshot(errors: list[str]) -> dict | None:
     return prev
 
 
+def _baseline_entries(entries: list, key: str, where: str, errors: list[str]) -> dict[str, dict]:
+    """Index a snapshot; a second entry of the same name must not hide the first."""
+    found: dict[str, dict] = {}
+    for entry in entries:
+        identity = entry.get(key) if isinstance(entry, dict) else None
+        if not isinstance(identity, str):
+            errors.append(f"{where}: baseline entry without {key}")
+        elif identity in found:
+            errors.append(f"{where}: baseline lists {key} {identity!r} twice")
+        else:
+            found[identity] = entry
+    return found
+
+
 def compare_snapshot(
     previous: dict, fields: dict, namespaces: dict, errors: list[str], label: str = "compat"
 ) -> None:
@@ -167,7 +184,7 @@ def compare_snapshot(
         if not isinstance(snap, dict) or not isinstance(snap.get("entries"), list) or not snap["entries"]:
             errors.append(f"{label}: baseline snapshot for {name} is missing or empty")
             continue
-        old = {e.get(key): e for e in snap["entries"]}
+        old = _baseline_entries(snap["entries"], key, f"{label}: {name}", errors)
         new = {e.get(key): e for e in current[name].get("entries", [])}
         for k, oe in old.items():
             ne = new.get(k)
@@ -202,11 +219,11 @@ def check_version_advance(
     changed = False
     for name, _key, _attrs in SNAPSHOT_RULES:
         snap = previous.get(name)
-        if not isinstance(snap, dict) or "version" not in snap:
-            continue
-        prev_tuple = _version_tuple(snap["version"])
+        if not isinstance(snap, dict):
+            continue  # compare_snapshot reports the missing registry
+        prev_tuple = _version_tuple(snap.get("version"))
         if prev_tuple is None:
-            errors.append(f"compat: previous.json {name} has invalid version {snap['version']!r}")
+            errors.append(f"compat: baseline {name} has no valid version: {snap.get('version')!r}")
             continue
         previous_tuples.append((prev_tuple, snap["version"]))
         if _entries_changed(snap, current_docs[name]):
@@ -227,12 +244,20 @@ def check_version_advance(
 def check_changelog_version(fields: dict, errors: list[str]) -> None:
     """The shipped version must have its own line-anchored CHANGELOG heading."""
     headings = set()
-    for line in (ROOT / "CHANGELOG.md").read_text().splitlines():
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    for line in HIDDEN_MARKDOWN.sub(" ", text).splitlines():
         match = CHANGELOG_HEADING.match(line)
         if match is not None:
             headings.add(match.group(1))
     if fields["version"] not in headings:
         errors.append(f"CHANGELOG has no ## [{fields['version']}] heading")
+
+
+def _report(errors: list[str]) -> int:
+    for e in errors:
+        print("FAIL " + e, file=sys.stderr)
+    print(f"\n{len(errors)} problem(s)", file=sys.stderr)
+    return 1
 
 
 def main() -> int:
@@ -249,6 +274,8 @@ def main() -> int:
 
     check_schema(fields, "extension-fields.schema.json", errors)
     check_schema(namespaces, "type-namespaces.schema.json", errors)
+    if errors:
+        return _report(errors)  # the checks below read members the schema requires
     check_fields(fields, errors)
     check_namespaces(namespaces, errors)
     check_reserved_namespace_is_ours(namespaces, errors)
@@ -264,11 +291,8 @@ def main() -> int:
             f"{fields['version']} and type-namespaces is {namespaces['version']}"
         )
 
-    for e in errors:
-        print("FAIL " + e, file=sys.stderr)
     if errors:
-        print(f"\n{len(errors)} problem(s)", file=sys.stderr)
-        return 1
+        return _report(errors)
     print(
         f"OK: {len(fields['entries'])} extension fields, "
         f"{len(namespaces['entries'])} type namespaces, version {fields['version']}"

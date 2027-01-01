@@ -15,8 +15,6 @@ if str(ROOT) not in sys.path:
 import validate as registry_validate  # noqa: E402
 from vocabulary.validate import loads  # noqa: E402
 
-SNAPSHOT_FILES = ("extension-fields.json", "type-namespaces.json")
-
 
 def _git_show(ref: str, path: str) -> str:
     proc = subprocess.run(
@@ -32,11 +30,12 @@ def _git_show(ref: str, path: str) -> str:
 
 def check_ref(ref: str) -> list[str]:
     errors: list[str] = []
+    names = [name for name, _key, _attrs in registry_validate.SNAPSHOT_RULES]
     try:
-        base = {name: loads(_git_show(ref, f"registry/{name}")) for name in SNAPSHOT_FILES}
+        base = {name: loads(_git_show(ref, f"registry/{name}")) for name in names}
         current = {
             name: loads((ROOT / "registry" / name).read_text(encoding="utf-8"))
-            for name in SNAPSHOT_FILES
+            for name in names
         }
     except (OSError, UnicodeError, ValueError) as exc:
         return [f"base-compat: {exc}"]
