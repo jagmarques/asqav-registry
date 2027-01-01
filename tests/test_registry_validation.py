@@ -360,7 +360,7 @@ def test_workflow_does_not_run_pull_request_code_on_self_hosted_runner() -> None
 def _base_gate(workflow: dict) -> list:
     """What decides the base comparison: the checkout depth, when it runs, what it runs."""
     steps = workflow["jobs"]["validate"]["steps"]
-    checkout = [s["with"] for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+    checkout = [s.get("with") for s in steps if s.get("uses", "").startswith("actions/checkout@")]
     gate = [s for s in steps if "check_base_compat.py" in s.get("run", "")]
     return [checkout, [(s.get("if"), s["run"], s.get("continue-on-error")) for s in gate]]
 
