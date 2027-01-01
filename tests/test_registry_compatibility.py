@@ -89,5 +89,9 @@ def test_deprecated_flip_stays_green(tmp_path: Path) -> None:
         doc["entries"][0]["deprecated"] = True
 
     _rewrite(root, "extension-fields.json", deprecate)
+    _rewrite(root, "type-namespaces.json", lambda doc: doc.update(version="1.4.0"))
+    _rewrite(root, "extension-fields.json", lambda doc: doc.update(version="1.4.0"))
+    with (root / "CHANGELOG.md").open("a", encoding="utf-8") as handle:
+        handle.write("\n## [1.4.0] - 2027-01-01\n")
     proc = _run_validator(root)
     assert proc.returncode == 0, proc.stderr
