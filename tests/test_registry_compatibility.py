@@ -15,6 +15,7 @@ from registry_support import (
     FIELDS,
     NAMESPACES,
     advance,
+    ensure_active,
     retire_active,
     rewrite,
     run_validator,
@@ -65,6 +66,7 @@ def test_renamed_namespace_fails(tree: Path) -> None:
 
 
 def test_deprecated_flip_stays_green(tree: Path) -> None:
+    ensure_active(tree, FIELDS)
     snapshot(tree)
     retire_active(tree, FIELDS)
     advance(tree)

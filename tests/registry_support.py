@@ -60,9 +60,14 @@ def append_changelog(root: Path, text: str) -> None:
 
 
 def next_version(root: Path) -> str:
-    """The next minor version, which has no heading yet."""
-    major, minor, _patch = read(root, FIELDS)["version"].split(".")
-    return f"{major}.{int(minor) + 1}.0"
+    """A minor version above the current one absent from the scratch changelog."""
+    major, minor, _patch = (int(part) for part in read(root, FIELDS)["version"].split("."))
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    while True:
+        minor += 1
+        candidate = f"{major}.{minor}.0"
+        if f"[{candidate}]" not in changelog:
+            return candidate
 
 
 def advance(root: Path) -> None:
@@ -70,6 +75,16 @@ def advance(root: Path) -> None:
     version = next_version(root)
     set_version(root, version)
     append_changelog(root, f"## [{version}] - 2027-01-01")
+
+
+def ensure_active(root: Path, name: str) -> None:
+    """Guarantee at least one active (non-deprecated) entry exists in `name`."""
+    def activate(doc: dict) -> None:
+        if any(not e.get("deprecated") for e in doc["entries"]):
+            return
+        doc["entries"][0].pop("deprecated", None)
+
+    rewrite(root, name, activate)
 
 
 def retire_active(root: Path, name: str) -> None:

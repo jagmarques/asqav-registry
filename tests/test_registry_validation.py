@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import registry_support
+import validate
 import yaml
 from registry_support import (
     ENTRY_KEYS,
@@ -15,9 +18,9 @@ from registry_support import (
     NAMESPACES,
     REGISTRIES,
     REPO_ROOT,
-    SNAPSHOT_RULES,
     advance,
     append_changelog,
+    ensure_active,
     next_version,
     read,
     retire_active,
@@ -25,6 +28,7 @@ from registry_support import (
     run_validator,
     set_version,
     snapshot,
+    write,
 )
 
 UNCHANGED_VERSION = "entries changed but version stayed"
@@ -145,14 +149,30 @@ def test_baseline_entry_without_a_name_fails(tree: Path) -> None:
 def test_baseline_without_version_fails(tree: Path, names: tuple[str, ...]) -> None:
     snapshot(tree)
     for name in names:
-        retire_active(tree, name)
         rewrite(tree, "previous.json", lambda doc: doc[name].pop("version"))
     _refused(tree, *[f"baseline {name} has no valid version: None" for name in names])
 
 
-def test_scratch_snapshot_holds_every_registry_of_the_rules(tree: Path) -> None:
-    snapshot(tree)
-    assert sorted(read(tree, "previous.json")) == sorted(rule[0] for rule in SNAPSHOT_RULES)
+def test_scratch_snapshot_holds_every_registry_of_the_rules(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synthetic_name = "synthetic-registry.json"
+    write(tree, synthetic_name, {"version": "1.0.0", "entries": [{"id": "alpha", "owner": "Test"}]})
+    monkeypatch.setattr(
+        validate,
+        "SNAPSHOT_RULES",
+        (*validate.SNAPSHOT_RULES, (synthetic_name, "id", ("owner",))),
+    )
+    try:
+        importlib.reload(registry_support)
+        registry_support.snapshot(tree)
+        assert sorted(read(tree, "previous.json")) == sorted(
+            rule[0] for rule in validate.SNAPSHOT_RULES
+        )
+        assert synthetic_name in read(tree, "previous.json")
+    finally:
+        monkeypatch.undo()
+        importlib.reload(registry_support)
 
 
 def test_missing_previous_baseline_fails_closed(tree: Path) -> None:
@@ -242,6 +262,26 @@ def test_new_entry_without_version_bump_fails(tree: Path) -> None:
 
 
 def test_deprecation_without_version_bump_fails(tree: Path) -> None:
+    ensure_active(tree, FIELDS)
+    snapshot(tree)
+    retire_active(tree, FIELDS)
+    _refused(tree, UNCHANGED_VERSION)
+
+
+def test_all_deprecated_registry_setup_remains_testable(tree: Path) -> None:
+    for name in REGISTRIES:
+        rewrite(
+            tree,
+            name,
+            lambda doc: [e.update(deprecated=True) for e in doc["entries"]],
+        )
+    # Missing-version probe needs no active entry at all
+    snapshot(tree)
+    rewrite(tree, "previous.json", lambda doc: doc[FIELDS].pop("version"))
+    _refused(tree, f"baseline {FIELDS} has no valid version: None")
+
+    # Deprecation probe establishes an active fixture entry before snapshotting
+    ensure_active(tree, FIELDS)
     snapshot(tree)
     retire_active(tree, FIELDS)
     _refused(tree, UNCHANGED_VERSION)
@@ -268,15 +308,21 @@ HIDDEN_HEADINGS = {
     "cdata": "<![CDATA[\n\n## [{version}]\n]]>",
     "declaration": "<!NOTE\n\n## [{version}]\n>",
     "tag": "<div>\n## [{version}]\n</div>",
+    "tag-nbsp": "<div>\n\u00a0\n## [{version}]\n</div>",
+    "fenced-after-inline-html": "<span>note</span>\n```\n\n## [{version}]\n```",
+    "fenced-after-list-fence": "- ```\n  code\n  ```\n\n```\n## [{version}]\n```",
     "line-separator": "note\u2028## [{version}]",
 }
 TEXT_BEFORE_A_HEADING = {
     "nothing": "",
     "fence": "```\ncode\n```\n",
+    "list-fence": "- ```\n  code\n  ```\n\n",
     "comment": "<!-- note -->\n",
     "comment-in-code": "Write `<!--` to open a comment.\n",
     "code-span": "```code``` in a line\n",
     "tag": "<details>\n\n",
+    "tag-blank-line": "<div>\n\n",
+    "inline-html": "<span>note</span>\n",
     "autolink": "<https://example.invalid>\n",
 }
 
@@ -302,6 +348,29 @@ def test_changelog_real_heading_passes(tree: Path, before: str) -> None:
     append_changelog(tree, f"{before}## [{version}] - 2027-01-01")
     proc = run_validator(tree)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_changelog_heading_with_trailing_inline_comment_passes(tree: Path) -> None:
+    snapshot(tree)
+    version = next_version(tree)
+    set_version(tree, version)
+    append_changelog(tree, f"## [{version}] <!-- note -->")
+    _accepted(tree)
+
+
+def test_next_version_skips_prepared_next_minor_heading(tree: Path) -> None:
+    snapshot(tree)
+    prepared = next_version(tree)
+    append_changelog(tree, f"## [{prepared}] - 2027-01-01")
+    fresh = next_version(tree)
+    assert fresh != prepared
+    set_version(tree, fresh)
+    # Hidden-heading probe still refuses the fresh version
+    append_changelog(tree, f"<div>\n## [{fresh}]\n</div>")
+    _refused(tree, f"CHANGELOG has no ## [{fresh}] heading")
+    # Real-heading probe still passes once a real heading is added
+    append_changelog(tree, f"\n## [{fresh}] - 2027-01-02")
+    _accepted(tree)
 
 
 def _namespace(name: str, controller: str) -> dict:
@@ -398,6 +467,7 @@ def _base_gate(workflow: dict) -> dict:
     steps = job["steps"]
     return {
         "triggers": _triggers(workflow),
+        "defaults": workflow.get("defaults"),
         "job": {key: value for key, value in job.items() if key != "steps"},
         "checkout": [
             s.get("with") for s in steps if s.get("uses", "").startswith("actions/checkout@")
@@ -413,6 +483,7 @@ def test_workflow_checks_against_base_branch_on_pull_request() -> None:
     main_only = {"branches": ["main"]}
     wanted = {
         "triggers": {"push": main_only, "pull_request": main_only},
+        "defaults": None,
         "job": {"runs-on": "ubuntu-latest"},
         "checkout": [{"fetch-depth": 2}],
         "gate": [{
@@ -431,6 +502,7 @@ def test_workflow_checks_against_base_branch_on_pull_request() -> None:
         ("  pull_request:\n", "  pull_request:\n    paths: [docs/**]\n"),
         (runner, f"{runner}    if: github.event_name != 'pull_request'\n"),
         (runner, f"{runner}    continue-on-error: true\n"),
+        ("permissions:\n", "defaults:\n  run:\n    shell: echo {0}\n\npermissions:\n"),
     ]:
         # NEGCTL: one word or line apart, and the gate is off or compares nothing
         assert text.count(old) == 1, old

@@ -36,20 +36,50 @@ SNAPSHOT_RULES = (
 )
 VERSION_PATTERN = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)$")
 FENCE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
+BLANK_LINE = re.compile(r"^[ \t]*$")
+LIST_MARKER = re.compile(r"^( {0,3}(?:[-+*]|[0-9]{1,9}[.)]))(?:([ \t]+)|$)")
+QUOTE_MARKER = re.compile(r"^ {0,3}>(?:[ \t]?|$)")
 RAW_TEXT_TAG = r"(?:pre|script|style|textarea)"
-# How the HTML blocks of CommonMark 4.6 begin and end, the first match wins
-HTML_BLOCKS = (
-    (re.compile(r" {0,3}<!--"), re.compile(r"-->")),
-    (
-        re.compile(rf" {{0,3}}<{RAW_TEXT_TAG}(?:[\s>]|$)", re.IGNORECASE),
-        re.compile(rf"</{RAW_TEXT_TAG}>", re.IGNORECASE),
-    ),
-    (re.compile(r" {0,3}<\?"), re.compile(r"\?>")),
-    (re.compile(r" {0,3}<!\[CDATA\["), re.compile(r"\]\]>")),
-    (re.compile(r" {0,3}<![A-Za-z]"), re.compile(r">")),
-    (re.compile(r" {0,3}</?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)"), re.compile(r"^\s*$")),
+BLOCK_TAGS = (
+    r"address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
+    r"dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|"
+    r"frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|"
+    r"nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|"
+    r"tfoot|th|thead|title|tr|track|ul"
 )
-CHANGELOG_HEADING = re.compile(r"^## \[([^\]\s]+)\](?:\s+-\s+.*)?\s*$")
+OPEN_TAG = (
+    r"<[A-Za-z][A-Za-z0-9-]*"
+    r"(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*"
+    r"(?:[ \t]*=[ \t]*(?:[^ \t\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*[ \t]*/?>"
+)
+CLOSE_TAG = r"</[A-Za-z][A-Za-z0-9-]*[ \t]*>"
+# How the HTML blocks of CommonMark 4.6 begin and end; the first match wins.
+# Third element is True when the block may close on the same line that opens it.
+HTML_BLOCKS = (
+    (
+        re.compile(rf" {{0,3}}<{RAW_TEXT_TAG}(?:[ \t>]|$)", re.IGNORECASE),
+        re.compile(rf"</{RAW_TEXT_TAG}>", re.IGNORECASE),
+        True,
+    ),
+    (re.compile(r" {0,3}<!--"), re.compile(r"-->"), True),
+    (re.compile(r" {0,3}<\?"), re.compile(r"\?>"), True),
+    (re.compile(r" {0,3}<![A-Za-z]"), re.compile(r">"), True),
+    (re.compile(r" {0,3}<!\[CDATA\["), re.compile(r"\]\]>"), True),
+    (
+        re.compile(rf" {{0,3}}</?(?:{BLOCK_TAGS})(?:[ \t/>]|$)", re.IGNORECASE),
+        BLANK_LINE,
+        False,
+    ),
+    (
+        re.compile(rf" {{0,3}}(?:{OPEN_TAG}|{CLOSE_TAG})[ \t]*$"),
+        BLANK_LINE,
+        False,
+    ),
+)
+INLINE_COMMENT = r"<!--(?:(?!-->).)*-->"
+CHANGELOG_HEADING = re.compile(
+    rf"^## \[([^\]\s]+)\](?:[ \t]+-[ \t]+.*|(?:[ \t]*{INLINE_COMMENT})+)?[ \t]*$"
+)
 
 
 def _load(name: str) -> dict:
@@ -246,32 +276,133 @@ def check_version_advance(
         )
 
 
+def _column_width(text: str, start: int = 0) -> int:
+    col = start
+    for ch in text:
+        if ch == "\t":
+            col += 4 - (col % 4)
+        else:
+            col += 1
+    return col
+
+
+def _strip_indent(line: str, width: int, start_col: int = 0) -> str | None:
+    """Strip `width` leading columns if the line is indented at least that far."""
+    col = start_col
+    i = 0
+    target = start_col + width
+    while i < len(line) and col < target:
+        ch = line[i]
+        if ch == " ":
+            col += 1
+            i += 1
+        elif ch == "\t":
+            step = 4 - (col % 4)
+            if col + step > target:
+                return " " * (col + step - target) + line[i + 1:]
+            col += step
+            i += 1
+        else:
+            return None
+    return line[i:] if col >= target else None
+
+
 def _hidden_block_end(line: str) -> re.Pattern[str] | None:
     """What ends the code or HTML block that this line leaves open, if it does."""
     fence = FENCE.match(line)
     if fence is not None:
         mark = fence.group(1) or fence.group(2)
         return re.compile(rf"^ {{0,3}}{mark}{mark[0]}*[ \t]*$")
-    for start, end in HTML_BLOCKS:
+    for start, end, same_line_close in HTML_BLOCKS:
         if start.match(line):
-            return None if end.search(line) else end
+            return None if same_line_close and end.search(line) else end
+    return None
+
+
+def _peel_containers(
+    line: str, containers: list[tuple[str, int]], end_depth: int | None
+) -> tuple[str, int, bool]:
+    """Match open Markdown containers for this line, returning (rest, matched_depth, is_blank)."""
+    rest = line
+    matched = 0
+    for kind, indent in containers:
+        if end_depth is not None and matched == end_depth:
+            break
+        if kind == "quote":
+            qm = QUOTE_MARKER.match(rest)
+            if qm is None:
+                break
+            rest = rest[qm.end():]
+        else:
+            if BLANK_LINE.match(rest):
+                return "", len(containers), True
+            stripped = _strip_indent(rest, indent)
+            if stripped is None:
+                break
+            rest = stripped
+        matched += 1
+    return rest, matched, bool(BLANK_LINE.match(rest))
+
+
+def _open_container(line: str) -> tuple[tuple[str, int], str] | None:
+    """If `line` starts a blockquote or list item, return (container, remainder)."""
+    qm = QUOTE_MARKER.match(line)
+    if qm is not None:
+        return ("quote", 0), line[qm.end():]
+    lm = LIST_MARKER.match(line)
+    if lm is not None:
+        marker_text = lm.group(1)
+        spaces_text = lm.group(2) or ""
+        marker_col = _column_width(marker_text)
+        spaces_col = _column_width(spaces_text, marker_col) - marker_col
+        if spaces_col == 0 or spaces_col >= 5:
+            content_indent = marker_col + 1
+            remainder = line[lm.start(2):] if spaces_text else ""
+            remainder = (_strip_indent(remainder, 1, marker_col) or "") if spaces_text else ""
+        else:
+            content_indent = marker_col + spaces_col
+            remainder = line[lm.end():]
+        return ("list", content_indent), remainder
     return None
 
 
 def _changelog_versions(text: str) -> set[str]:
     """The versions whose heading a reader of the rendered CHANGELOG sees."""
     versions: set[str] = set()
+    containers: list[tuple[str, int]] = []
     end: re.Pattern[str] | None = None
+    end_depth: int | None = None
     # Markdown ends a line at a newline only, splitlines() at more characters
     for line in text.split("\n"):
+        rest, matched, is_blank = _peel_containers(line, containers, end_depth)
+        if matched < len(containers):
+            del containers[matched:]
+            if end_depth is not None and len(containers) < end_depth:
+                end = None
+                end_depth = None
         if end is not None:
-            end = None if end.search(line) else end
+            if end.search(rest):
+                end = None
+                end_depth = None
             continue
-        heading = CHANGELOG_HEADING.match(line)
-        if heading is None:
-            end = _hidden_block_end(line)
-        else:
+        if is_blank:
+            continue
+        heading = CHANGELOG_HEADING.match(rest) if not containers else None
+        if heading is not None:
             versions.add(heading.group(1))
+            continue
+        # Peel any newly opened list/quote containers unless this line starts a block
+        while end is None:
+            block_end = _hidden_block_end(rest)
+            if block_end is not None:
+                end = block_end
+                end_depth = len(containers)
+                break
+            opened = _open_container(rest)
+            if opened is None:
+                break
+            container, rest = opened
+            containers.append(container)
     return versions
 
 
