@@ -11,9 +11,12 @@ permissions:
 
 jobs:
   validate:
-    runs-on: [self-hosted, hz-ci-light]
+    runs-on: ubuntu-latest
     steps:
+      # Depth 2 brings HEAD^1, the base commit GitHub merged this pull request into
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
@@ -23,10 +26,15 @@ jobs:
       # jsonschema is required, not optional: validate.py exits 1 when it is
       # absent, and a registration PR must not pass on a skipped schema check.
       - run: pip install jsonschema==4.26.0 pytest==8.4.2 PyYAML==6.0.2
-      - run: npm ci --prefix tests/typescript-consumer
+      - run: npm ci --ignore-scripts --prefix tests/typescript-consumer
       - run: python3 validate.py
-      - name: Test registry backward-compatibility gate
-        run: python3 -m pytest tests/test_registry_compatibility.py -q
+      - name: Check registry compatibility against the merged base commit
+        if: github.event_name == 'pull_request'
+        run: python3 tools/check_base_compat.py "HEAD^1"
+      - name: Test registry validation gates
+        run: >-
+          python3 -m pytest tests/test_registry_compatibility.py
+          tests/test_registry_validation.py -q
       - name: Check registry digest manifest
         run: shasum -a 256 -c registry/MANIFEST.sha256
       - name: Fail if the schema check was skipped

@@ -24,11 +24,14 @@ def reject_constant(value: str) -> None:
     raise ValueError(f"invalid JSON constant: {value}")
 
 
-def load(path: Path) -> Any:
+def loads(text: str) -> Any:
     return json.loads(
-        Path(path).read_text(encoding="utf-8"),
-        object_pairs_hook=unique_object, parse_constant=reject_constant,
+        text, object_pairs_hook=unique_object, parse_constant=reject_constant
     )
+
+
+def load(path: Path) -> Any:
+    return loads(Path(path).read_text(encoding="utf-8"))
 
 
 def check_schema(document: Any) -> None:
