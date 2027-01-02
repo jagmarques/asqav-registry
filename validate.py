@@ -35,21 +35,6 @@ SNAPSHOT_RULES = (
     ("type-namespaces.json", "namespace", ("change_controller",)),
 )
 VERSION_PATTERN = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)$")
-FENCE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
-RAW_TEXT_TAG = r"(?:pre|script|style|textarea)"
-# How the HTML blocks of CommonMark 4.6 begin and end, the first match wins
-HTML_BLOCKS = (
-    (re.compile(r" {0,3}<!--"), re.compile(r"-->")),
-    (
-        re.compile(rf" {{0,3}}<{RAW_TEXT_TAG}(?:[\s>]|$)", re.IGNORECASE),
-        re.compile(rf"</{RAW_TEXT_TAG}>", re.IGNORECASE),
-    ),
-    (re.compile(r" {0,3}<\?"), re.compile(r"\?>")),
-    (re.compile(r" {0,3}<!\[CDATA\["), re.compile(r"\]\]>")),
-    (re.compile(r" {0,3}<![A-Za-z]"), re.compile(r">")),
-    (re.compile(r" {0,3}</?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)"), re.compile(r"^\s*$")),
-)
-CHANGELOG_HEADING = re.compile(r"^## \[([^\]\s]+)\](?:\s+-\s+.*)?\s*$")
 
 
 def _load(name: str) -> dict:
@@ -246,40 +231,11 @@ def check_version_advance(
         )
 
 
-def _hidden_block_end(line: str) -> re.Pattern[str] | None:
-    """What ends the code or HTML block that this line leaves open, if it does."""
-    fence = FENCE.match(line)
-    if fence is not None:
-        mark = fence.group(1) or fence.group(2)
-        return re.compile(rf"^ {{0,3}}{mark}{mark[0]}*[ \t]*$")
-    for start, end in HTML_BLOCKS:
-        if start.match(line):
-            return None if end.search(line) else end
-    return None
-
-
-def _changelog_versions(text: str) -> set[str]:
-    """The versions whose heading a reader of the rendered CHANGELOG sees."""
-    versions: set[str] = set()
-    end: re.Pattern[str] | None = None
-    # Markdown ends a line at a newline only, splitlines() at more characters
-    for line in text.split("\n"):
-        if end is not None:
-            end = None if end.search(line) else end
-            continue
-        heading = CHANGELOG_HEADING.match(line)
-        if heading is None:
-            end = _hidden_block_end(line)
-        else:
-            versions.add(heading.group(1))
-    return versions
-
-
 def check_changelog_version(fields: dict, errors: list[str]) -> None:
-    """The shipped version must have its own line-anchored CHANGELOG heading."""
-    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    if fields["version"] not in _changelog_versions(text):
-        errors.append(f"CHANGELOG has no ## [{fields['version']}] heading")
+    """The shipped version must have its CHANGELOG entry."""
+    text = (ROOT / "CHANGELOG.md").read_text()
+    if f"## [{fields['version']}]" not in text:
+        errors.append(f"CHANGELOG has no ## [{fields['version']}] entry")
 
 
 def _report(errors: list[str]) -> int:

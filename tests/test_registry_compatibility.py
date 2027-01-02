@@ -15,9 +15,9 @@ from registry_support import (
     FIELDS,
     NAMESPACES,
     advance,
-    retire_active,
     rewrite,
     run_validator,
+    set_first_deprecated,
     snapshot,
 )
 
@@ -65,8 +65,9 @@ def test_renamed_namespace_fails(tree: Path) -> None:
 
 
 def test_deprecated_flip_stays_green(tree: Path) -> None:
+    set_first_deprecated(tree, FIELDS, False)
     snapshot(tree)
-    retire_active(tree, FIELDS)
+    set_first_deprecated(tree, FIELDS, True)
     advance(tree)
     proc = run_validator(tree)
     assert proc.returncode == 0, proc.stderr

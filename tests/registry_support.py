@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import sys
+from itertools import count
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -60,9 +61,11 @@ def append_changelog(root: Path, text: str) -> None:
 
 
 def next_version(root: Path) -> str:
-    """The next minor version, which has no heading yet."""
+    """The next minor version that the changelog has no heading for."""
     major, minor, _patch = read(root, FIELDS)["version"].split(".")
-    return f"{major}.{int(minor) + 1}.0"
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    later = (f"{major}.{number}.0" for number in count(int(minor) + 1))
+    return next(version for version in later if f"## [{version}]" not in changelog)
 
 
 def advance(root: Path) -> None:
@@ -72,20 +75,16 @@ def advance(root: Path) -> None:
     append_changelog(root, f"## [{version}] - 2027-01-01")
 
 
-def retire_active(root: Path, name: str) -> None:
-    """Deprecate the first entry that is still active."""
-    def retire(doc: dict) -> None:
-        entry = next(e for e in doc["entries"] if not e.get("deprecated"))
-        entry["deprecated"] = True
-
-    rewrite(root, name, retire)
+def set_first_deprecated(root: Path, name: str, deprecated: bool) -> None:
+    rewrite(root, name, lambda doc: doc["entries"][0].update(deprecated=deprecated))
 
 
 def later_release(root: Path) -> None:
-    """Releases that reorder entries, retire the first one and pass 9.9.9."""
+    """Releases that reorder and retire all entries, pass 9.9.9 and plan one more."""
     def publish(doc: dict) -> None:
         doc["entries"].reverse()
-        doc["entries"][0]["deprecated"] = True
+        for entry in doc["entries"]:
+            entry["deprecated"] = True
         doc["updated"] = "2027-02-01"
 
     for name in REGISTRIES:
@@ -94,6 +93,7 @@ def later_release(root: Path) -> None:
     for version in ("9.9.9", f"{major + 9}.0.0"):
         set_version(root, version)
         append_changelog(root, f"## [{version}] - 2027-02-01")
+    append_changelog(root, f"## [{next_version(root)}] - planned")
 
 
 def snapshot(root: Path) -> None:

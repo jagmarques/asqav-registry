@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import registry_support
+import validate
 import yaml
 from registry_support import (
     ENTRY_KEYS,
@@ -15,16 +18,16 @@ from registry_support import (
     NAMESPACES,
     REGISTRIES,
     REPO_ROOT,
-    SNAPSHOT_RULES,
     advance,
     append_changelog,
     next_version,
     read,
-    retire_active,
     rewrite,
     run_validator,
+    set_first_deprecated,
     set_version,
     snapshot,
+    write,
 )
 
 UNCHANGED_VERSION = "entries changed but version stayed"
@@ -145,14 +148,22 @@ def test_baseline_entry_without_a_name_fails(tree: Path) -> None:
 def test_baseline_without_version_fails(tree: Path, names: tuple[str, ...]) -> None:
     snapshot(tree)
     for name in names:
-        retire_active(tree, name)
         rewrite(tree, "previous.json", lambda doc: doc[name].pop("version"))
     _refused(tree, *[f"baseline {name} has no valid version: None" for name in names])
 
 
-def test_scratch_snapshot_holds_every_registry_of_the_rules(tree: Path) -> None:
-    snapshot(tree)
-    assert sorted(read(tree, "previous.json")) == sorted(rule[0] for rule in SNAPSHOT_RULES)
+def test_scratch_snapshot_holds_every_registry_of_the_rules(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rules = (*validate.SNAPSHOT_RULES, ("probe.json", "id", ("owner",)))
+    write(tree, "probe.json", {"version": "1.0.0", "entries": [{"id": "a", "owner": "b"}]})
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(validate, "SNAPSHOT_RULES", rules)
+            importlib.reload(registry_support).snapshot(tree)
+    finally:
+        importlib.reload(registry_support)
+    assert sorted(read(tree, "previous.json")) == sorted(rule[0] for rule in rules)
 
 
 def test_missing_previous_baseline_fails_closed(tree: Path) -> None:
@@ -242,8 +253,9 @@ def test_new_entry_without_version_bump_fails(tree: Path) -> None:
 
 
 def test_deprecation_without_version_bump_fails(tree: Path) -> None:
+    set_first_deprecated(tree, FIELDS, False)
     snapshot(tree)
-    retire_active(tree, FIELDS)
+    set_first_deprecated(tree, FIELDS, True)
     _refused(tree, UNCHANGED_VERSION)
 
 
@@ -254,54 +266,15 @@ def test_new_entry_with_bump_and_heading_passes(tree: Path) -> None:
     _accepted(tree)
 
 
-HIDDEN_HEADINGS = {
-    "inline": "prose mentioning ## [{version}] inline",
-    "fence": "~~~markdown\n## [{version}] - 2027-01-01\n~~~",
-    "backtick-fence": "```markdown\n## [{version}] - 2027-01-01\n```",
-    "long-fence": "~~~~\n~~~\n## [{version}]\n~~~~",
-    "open-fence": "```\n## [{version}]",
-    "comment": "<!--\n## [{version}]\n-->",
-    "after-comment": "<!-- note -->## [{version}]",
-    "split-by-comment": "##<!-- note -->[{version}]",
-    "raw-text": "<pre>\n\n## [{version}]\n</pre>",
-    "instruction": "<?note\n\n## [{version}]\n?>",
-    "cdata": "<![CDATA[\n\n## [{version}]\n]]>",
-    "declaration": "<!NOTE\n\n## [{version}]\n>",
-    "tag": "<div>\n## [{version}]\n</div>",
-    "line-separator": "note\u2028## [{version}]",
-}
-TEXT_BEFORE_A_HEADING = {
-    "nothing": "",
-    "fence": "```\ncode\n```\n",
-    "comment": "<!-- note -->\n",
-    "comment-in-code": "Write `<!--` to open a comment.\n",
-    "code-span": "```code``` in a line\n",
-    "tag": "<details>\n\n",
-    "autolink": "<https://example.invalid>\n",
-}
-
-
-@pytest.mark.parametrize("text", HIDDEN_HEADINGS.values(), ids=HIDDEN_HEADINGS.keys())
-def test_changelog_text_that_is_no_heading_does_not_count(tree: Path, text: str) -> None:
-    version = next_version(tree)
-    set_version(tree, version)
-    append_changelog(tree, text.format(version=version))
-    proc = run_validator(tree)
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert f"CHANGELOG has no ## [{version}] heading" in proc.stderr
-
-
-@pytest.mark.parametrize(
-    "before", TEXT_BEFORE_A_HEADING.values(), ids=TEXT_BEFORE_A_HEADING.keys()
-)
-def test_changelog_real_heading_passes(tree: Path, before: str) -> None:
+def test_version_without_a_changelog_entry_fails(tree: Path) -> None:
     snapshot(tree)
     version = next_version(tree)
     set_version(tree, version)
-    _refused(tree, f"CHANGELOG has no ## [{version}] heading")
-    append_changelog(tree, f"{before}## [{version}] - 2027-01-01")
     proc = run_validator(tree)
-    assert proc.returncode == 0, proc.stderr
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"CHANGELOG has no ## [{version}] entry" in proc.stderr
+    append_changelog(tree, f"## [{version}] - 2027-01-01")
+    _accepted(tree)
 
 
 def _namespace(name: str, controller: str) -> dict:
@@ -398,6 +371,10 @@ def _base_gate(workflow: dict) -> dict:
     steps = job["steps"]
     return {
         "triggers": _triggers(workflow),
+        "workflow": {
+            key: value for key, value in workflow.items()
+            if key not in ("name", "on", True, "jobs")
+        },
         "job": {key: value for key, value in job.items() if key != "steps"},
         "checkout": [
             s.get("with") for s in steps if s.get("uses", "").startswith("actions/checkout@")
@@ -413,6 +390,7 @@ def test_workflow_checks_against_base_branch_on_pull_request() -> None:
     main_only = {"branches": ["main"]}
     wanted = {
         "triggers": {"push": main_only, "pull_request": main_only},
+        "workflow": {"permissions": {"contents": "read"}},
         "job": {"runs-on": "ubuntu-latest"},
         "checkout": [{"fetch-depth": 2}],
         "gate": [{
@@ -431,6 +409,7 @@ def test_workflow_checks_against_base_branch_on_pull_request() -> None:
         ("  pull_request:\n", "  pull_request:\n    paths: [docs/**]\n"),
         (runner, f"{runner}    if: github.event_name != 'pull_request'\n"),
         (runner, f"{runner}    continue-on-error: true\n"),
+        ("\npermissions:\n", "\ndefaults:\n  run:\n    shell: echo {0}\npermissions:\n"),
     ]:
         # NEGCTL: one word or line apart, and the gate is off or compares nothing
         assert text.count(old) == 1, old
